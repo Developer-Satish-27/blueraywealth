@@ -1122,6 +1122,10 @@
               <button class="btn btn-primary btn-sm" onclick="openCreateBlogModal()">
                 ✨ + Write New Blog Post
               </button>
+              <button type="button" class="btn btn-sm" onclick="triggerWordDocUpload()" style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); color: #fff; border: 1px solid #059669; font-weight: 700; box-shadow: 0 2px 6px rgba(16,185,129,0.25); display: inline-flex; align-items: center; gap: 6px;">
+                📄 ⚡ Upload Word (.docx) Post
+              </button>
+              <input type="file" id="word-doc-global-input" accept=".docx,.doc,.txt,.md" style="display:none;" onchange="handleWordDocFileSelect(event)">
               <button class="btn btn-outline btn-sm" onclick="reloadBlogsFromSource()">
                 🔄 Refresh Posts
               </button>
@@ -1291,6 +1295,15 @@
   <div id="toast"></div>
 
   <!-- Load shared SiteConfig & Cross-Device Auth -->
+    <!-- Mammoth.js for Word (.docx) Document Parsing (Local + CDN Fallback) -->
+  <script src="assets/vendor/mammoth.browser.min.js"></script>
+  <script>
+    if (typeof mammoth === 'undefined') {
+      const s = document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js';
+      document.head.appendChild(s);
+    }
+  </script>
   <script src="site-config.js"></script>
   <script src="admin-auth.js"></script>
 
@@ -2621,6 +2634,279 @@
       };
 
       // Create / Edit Modal logic
+      
+      // ==========================================
+      // WORD DOCUMENT (.DOCX) IMPORT & LIVE CONVERSION
+      // ==========================================
+      window.triggerWordDocUpload = function () {
+        const inp = document.getElementById('word-doc-global-input');
+        if (inp) {
+          inp.value = '';
+          inp.click();
+        }
+      };
+
+      window.handleWordDocFileSelect = function (e) {
+        const file = e.target.files && e.target.files[0];
+        if (file) {
+          processWordDocFile(file);
+        }
+        e.target.value = '';
+      };
+
+      window.processWordDocFile = async function (file) {
+        if (!file) return;
+
+        const fileName = file.name || 'document.docx';
+        const lowerName = fileName.toLowerCase();
+
+        // Check for old .doc binary format
+        if (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) {
+          showToast('⚠️ Word (.docx) format zaroori hai. .doc ko .docx me save karein.', 'toast-error');
+          if (!document.getElementById('blog-editor-modal').classList.contains('open')) {
+            openCreateBlogModal();
+          }
+          showWordImportBanner(
+            '⚠️ <strong>Old .doc Format Detected:</strong> Word 97-2003 (.doc) binary format direct browser me read nahi hota. Kripya is file ko MS Word ya Google Docs me <em>File > Save As</em> karke <strong>.docx</strong> format me save karein aur dobara upload karein.',
+            'error'
+          );
+          return;
+        }
+
+        // Open modal if not already open
+        if (!document.getElementById('blog-editor-modal').classList.contains('open')) {
+          openCreateBlogModal();
+        }
+
+        // Show parsing loading state
+        showToast('⏳ Reading Word document: ' + fileName + '...', 'toast-info');
+        showWordImportBanner('⏳ <strong>Reading Word Document...</strong> Text, formatting aur images extract ho rahe hain...', 'info');
+
+        try {
+          let postData = null;
+          let extractedImages = [];
+
+          if (lowerName.endsWith('.txt') || lowerName.endsWith('.md')) {
+            // Text or Markdown file
+            const textContent = await file.text();
+            postData = parseDocxToBlogPost(textContent, fileName, []);
+          } else {
+            // .docx file via Mammoth
+            if (typeof mammoth === 'undefined') {
+              throw new Error('Mammoth library is still loading. Please try again in 2 seconds.');
+            }
+
+            const arrayBuffer = await file.arrayBuffer();
+            const options = {
+              convertImage: mammoth.images.imgElement(function (image) {
+                return image.read("base64").then(function (imageBuffer) {
+                  const rawExt = (image.contentType || 'image/png').split('/')[1] || 'png';
+                  const cleanExt = rawExt === 'jpeg' ? 'jpg' : rawExt;
+                  extractedImages.push({
+                    contentType: image.contentType,
+                    ext: cleanExt,
+                    base64: imageBuffer,
+                    dataUri: "data:" + image.contentType + ";base64," + imageBuffer
+                  });
+                  return {
+                    src: "data:" + image.contentType + ";base64," + imageBuffer
+                  };
+                });
+              })
+            };
+
+            const result = await mammoth.convertToMarkdown({ arrayBuffer: arrayBuffer }, options);
+            postData = parseDocxToBlogPost(result.value, fileName, extractedImages);
+          }
+
+          // Populate fields into form
+          document.getElementById('edit-post-title').value = postData.title;
+          document.getElementById('edit-post-slug').value = postData.slug;
+          document.getElementById('edit-post-cat').value = postData.category;
+          document.getElementById('edit-post-excerpt').value = postData.excerpt;
+          document.getElementById('edit-post-content').value = postData.content;
+          document.getElementById('edit-post-readtime').value = postData.readTime;
+          document.getElementById('edit-post-metatitle').value = postData.title + ' | BlueRay Wealth';
+          document.getElementById('edit-post-metadesc').value = postData.excerpt;
+
+          // If extracted image found, auto-assign first image as cover
+          if (extractedImages.length > 0) {
+            const firstImg = extractedImages[0];
+            pendingBlogImage = {
+              file: null,
+              name: 'word-cover-' + postData.slug + '.' + firstImg.ext,
+              dataUrl: firstImg.dataUri,
+              rawBase64: firstImg.base64,
+              ext: firstImg.ext
+            };
+            showImagePreviewBox(firstImg.dataUri, 'Word Extracted Cover Image (' + firstImg.ext.toUpperCase() + ')');
+          }
+
+          updateBlogSeoCounts();
+          switchContentMode('write');
+
+          // Show prominent success banner with 1-click Publish Now button
+          showWordImportBanner(
+            '✓ <strong>' + escapeHtmlText(fileName) + ' Successfully Imported!</strong> Title, Summary, Content' + (extractedImages.length > 0 ? ' &amp; Cover Image' : '') + ' auto-filled. Aap direct <strong>Publish</strong> kar sakte hain ya niche review/edit kar sakte hain.',
+            'success',
+            true
+          );
+          showToast('✅ Word file imported successfully!', 'toast-success');
+
+        } catch (err) {
+          console.error('Word Docx import error:', err);
+          showToast('❌ Error reading Word file: ' + err.message, 'toast-error');
+          showWordImportBanner('❌ <strong>Import Error:</strong> ' + escapeHtmlText(err.message), 'error');
+        }
+      };
+
+      function showWordImportBanner(html, type, showPublishBtn = false) {
+        const banner = document.getElementById('word-import-status');
+        const textEl = document.getElementById('word-import-status-text');
+        const actionEl = document.getElementById('word-import-status-action');
+        if (!banner || !textEl || !actionEl) return;
+
+        banner.style.display = 'flex';
+        textEl.innerHTML = html;
+
+        if (type === 'success') {
+          banner.style.background = '#ecfdf5';
+          banner.style.borderColor = '#10b981';
+          banner.style.color = '#065f46';
+          if (showPublishBtn) {
+            actionEl.innerHTML = '<button type="button" class="btn btn-xs btn-success" onclick="executePublishBlogLive()" style="font-weight:700; white-space:nowrap; padding:6px 14px; box-shadow:0 2px 6px rgba(16,185,129,0.3);">🚀 Publish Live to Website</button>';
+          } else {
+            actionEl.innerHTML = '';
+          }
+        } else if (type === 'error') {
+          banner.style.background = '#fef2f2';
+          banner.style.borderColor = '#ef4444';
+          banner.style.color = '#991b1b';
+          actionEl.innerHTML = '';
+        } else {
+          banner.style.background = '#eff6ff';
+          banner.style.borderColor = '#3b82f6';
+          banner.style.color = '#1e40af';
+          actionEl.innerHTML = '';
+        }
+      }
+
+      function parseDocxToBlogPost(rawMarkdown, fileName, extractedImages = []) {
+        const text = (rawMarkdown || '').replace(/\r\n/g, '\n');
+        const lines = text.split('\n');
+
+        let title = '';
+        let titleLineIdx = -1;
+
+        // 1. Find Title (first non-empty line)
+        for (let i = 0; i < lines.length; i++) {
+          const trimmed = lines[i].trim();
+          if (trimmed) {
+            title = trimmed.replace(/^#+\s*/, '')
+                           .replace(/\*\*(.*?)\*\*/g, '$1')
+                           .replace(/\\([-.!#*_\[\]`>])/g, '$1')
+                           .trim();
+            titleLineIdx = i;
+            break;
+          }
+        }
+
+        if (!title && fileName) {
+          title = fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
+          title = title.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+        }
+
+        // 2. Generate slug
+        let slug = title.toLowerCase()
+                        .replace(/[^a-z0-9\s-]/g, '')
+                        .trim()
+                        .replace(/\s+/g, '-');
+
+        // 3. Find Excerpt (first non-empty, non-heading paragraph)
+        let excerpt = '';
+        for (let i = titleLineIdx + 1; i < lines.length; i++) {
+          const trimmed = lines[i].trim();
+          if (trimmed && !trimmed.startsWith('#')) {
+            excerpt = trimmed.replace(/\\([-.!#*_\[\]`>])/g, '$1')
+                             .replace(/\*\*(.*?)\*\*/g, '$1')
+                             .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+                             .trim();
+            if (excerpt.length > 220) {
+              excerpt = excerpt.slice(0, 217).trim() + '...';
+            }
+            break;
+          }
+        }
+
+        // 4. Detect Category based on content keywords
+        const fullLower = text.toLowerCase();
+        let category = 'Mutual Funds';
+        if (fullLower.includes('sip') || fullLower.includes('compounding')) {
+          category = 'SIP & Compounding';
+        } else if (fullLower.includes('retirement') || fullLower.includes('pension')) {
+          category = 'Retirement Planning';
+        } else if (fullLower.includes('tax') || fullLower.includes('elss') || fullLower.includes('80c')) {
+          category = 'Tax Saving';
+        } else if (fullLower.includes('nifty') || fullLower.includes('sensex') || fullLower.includes('inflation')) {
+          category = 'Market Insights';
+        }
+
+        // 5. Body Content (skip duplicate Title heading, unescape backslashes)
+        let bodyLines = [];
+        for (let i = 0; i < lines.length; i++) {
+          if (i === titleLineIdx && lines[i].trim().startsWith('#')) {
+            continue;
+          }
+          bodyLines.push(lines[i]);
+        }
+        let content = bodyLines.join('\n')
+                               .replace(/\\([-.!#*_\[\]`>])/g, '$1')
+                               .trim();
+
+        // 6. Calculate reading time
+        const wordCount = content.split(/\s+/).filter(Boolean).length;
+        const readTime = Math.max(1, Math.ceil(wordCount / 180)) + ' min read';
+
+        return {
+          title,
+          slug,
+          category,
+          excerpt,
+          content,
+          readTime
+        };
+      }
+
+      function initWordDropzone() {
+        const dropzone = document.getElementById('word-import-dropzone');
+        if (!dropzone) return;
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+          dropzone.addEventListener(eventName, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropzone.style.borderColor = '#10b981';
+            dropzone.style.background = '#ecfdf5';
+          }, false);
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+          dropzone.addEventListener(eventName, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropzone.style.borderColor = '#0284c7';
+            dropzone.style.background = 'linear-gradient(135deg, #f0fdf4 0%, #f0f9ff 100%)';
+          }, false);
+        });
+
+        dropzone.addEventListener('drop', (e) => {
+          const dt = e.dataTransfer;
+          if (dt && dt.files && dt.files.length > 0) {
+            processWordDocFile(dt.files[0]);
+          }
+        }, false);
+      }
+
       window.openCreateBlogModal = function () {
         document.getElementById('blog-modal-header-title').textContent = '✨ Write New Blog Post';
         document.getElementById('edit-post-id').value = '';
@@ -2644,6 +2930,8 @@
         switchContentMode('write');
         updateBlogSeoCounts();
 
+        const wordStatus = document.getElementById('word-import-status');
+        if (wordStatus) { wordStatus.style.display = 'none'; }
         updateBlogModalGhBanner();
         document.getElementById('blog-editor-modal').classList.add('open');
       };
@@ -3171,6 +3459,38 @@
 
         <div id="blog-error-banner" style="display:none; margin-bottom:16px; padding:12px 16px; border-radius:10px; font-size:0.84rem; background:#fee2e2; border:1px solid #ef4444; color:#b91c1c;">
           <!-- Validation error message -->
+        </div>
+
+        <!-- Word Document Direct Import Zone / Dropzone -->
+        <div id="word-import-dropzone" style="background: linear-gradient(135deg, #f0fdf4 0%, #f0f9ff 100%); border: 2px dashed #0284c7; border-radius: 12px; padding: 14px 18px; margin-bottom: 20px; transition: all 0.2s ease;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <div style="width: 42px; height: 42px; border-radius: 10px; background: #0284c7; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.4rem; flex-shrink: 0; box-shadow: 0 4px 10px rgba(2,132,199,0.25);">
+                📄
+              </div>
+              <div>
+                <div style="font-weight: 800; color: #0f172a; font-size: 0.92rem; display: flex; align-items: center; gap: 8px;">
+                  ⚡ Quick Upload from Word Document (.docx)
+                  <span style="background: #10b981; color: #fff; font-size: 0.68rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;">INSTANT</span>
+                </div>
+                <div style="font-size: 0.78rem; color: #475569; margin-top: 2px;">
+                  Word file (.docx) drag-and-drop karein ya select karein — Title, Summary, Content &amp; Images auto-fill ho jayenge!
+                </div>
+              </div>
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button type="button" class="btn btn-sm" onclick="document.getElementById('word-doc-modal-input').click()" style="background: #0284c7; color: #fff; border: 1px solid #0284c7; font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; padding: 7px 14px;">
+                📂 Choose Word (.docx) File
+              </button>
+              <input type="file" id="word-doc-modal-input" accept=".docx,.doc,.txt,.md" style="display:none;" onchange="handleWordDocFileSelect(event)">
+            </div>
+          </div>
+
+          <!-- Status / Action Banner when file is imported -->
+          <div id="word-import-status" style="display:none; margin-top: 12px; padding: 10px 14px; border-radius: 8px; font-size: 0.84rem; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: #ecfdf5; border: 1px solid #10b981; color: #065f46;">
+            <div id="word-import-status-text" style="display:flex; align-items:center; gap:8px;"></div>
+            <div id="word-import-status-action"></div>
+          </div>
         </div>
 
         <input type="hidden" id="edit-post-id" value="">
